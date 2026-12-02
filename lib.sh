@@ -375,6 +375,43 @@ deployed_value() {
   sed -n "s/^$1=//p" "$PREFIX/images.env" | tail -n 1
 }
 
+version_newer() {
+  # True only when $1 is a strictly later version than $2.  GitHub's "latest"
+  # is whichever release was published last, and a maintenance release on an
+  # older branch (a 30.x shipped after 31.0) is published later.  Compared with
+  # plain inequality, as this used to be, that read as an UPDATE -- and --apply
+  # would have re-pinned the node DOWN a major version.
+  [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1) == "$1" ]]
+}
+
+refuse_downgrade() {
+  # Arguments: the components about to be built.  update.sh --apply moves the
+  # pins of the copy of this bundle it runs from, so an older copy -- a second
+  # checkout, the original download, a restored directory -- still names the old
+  # releases, and setup.sh or --redeploy from there quietly put an older daemon
+  # on a newer one's chain state, wallet or guard state.  Checked against
+  # images.env, before anything is built.  Going back on purpose is
+  # ALLOW_DOWNGRADE=yes.
+  local comp var want have older=0
+  [[ ${ALLOW_DOWNGRADE:-} != yes ]] || return 0
+  for comp in "$@"; do
+    var=${comp^^}_IMAGE
+    want=${!var##*:}
+    have=$(deployed_value "$var")
+    have=${have##*:}
+    [[ $have =~ ^[0-9]+(\.[0-9]+)*$ ]] || continue
+    if version_newer "$have" "$want"; then
+      printf 'This host runs %s %s, and this copy of the bundle would put back %s.\n' \
+        "$comp" "$have" "$want" >&2
+      older=1
+    fi
+  done
+  (( older )) || return 0
+  echo 'Use the newer copy of the bundle, or re-pin this one with ./update.sh --apply.' >&2
+  echo 'If going back is what you mean, set ALLOW_DOWNGRADE=yes.  Nothing was changed.' >&2
+  exit 1
+}
+
 # Image IDs this bundle had tagged before a build, filled by
 # remember_bundle_images and consumed by remove_superseded_images.
 PREVIOUS_IMAGE_IDS=()

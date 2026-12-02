@@ -52,6 +52,8 @@ Environment:
                          as this script did before.  Unset, a run by hand
                          follows the daily timer's setting (setup.sh sets it).
                          Image builds still download over the clearnet.
+  ALLOW_DOWNGRADE        yes to deploy a component older than the one this host
+                         runs, which is refused otherwise.
 
 Never prints wallet recovery material or RPC credentials; use
 'setup.sh --print-details' for those.
@@ -144,10 +146,10 @@ tor_circuit() {
   # Any HTTP answer at all proves that Arti built a circuit and an exit
   # connected, which a listening SOCKS port does not: Arti accepts connections
   # long before it is bootstrapped, and simply holds each request until it is.
-  # crates.io because it is asked anyway, so the probe adds no destination;
-  # its front page because it is not a rate-limited API.  No -f: a 403 or a
-  # 5xx from crates.io still proves the circuit.
-  ROUTE_TRIES=1 route_curl -sS -o /dev/null --head --max-time 60 https://crates.io/
+  # index.crates.io because it is asked anyway, so the probe adds no
+  # destination, and it is a static file host with no request allowance to use
+  # up.  No -f: a 403, 404 or 5xx from it still proves the circuit.
+  ROUTE_TRIES=1 route_curl -sS -o /dev/null --head --max-time 60 https://index.crates.io/
 }
 
 route_ready() {
@@ -214,15 +216,6 @@ validate() {
   fi
 }
 
-version_newer() {
-  # True only when $1 is a strictly later version than $2.  GitHub's "latest"
-  # is whichever release was published last, and a maintenance release on an
-  # older branch (a 30.x shipped after 31.0) is published later.  Compared with
-  # plain inequality, as this used to be, that read as an UPDATE -- and --apply
-  # would have re-pinned the node DOWN a major version.
-  [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1) == "$1" ]]
-}
-
 pinned_keys()      { awk -v c="$1" '$1=="key" && $2==c {print toupper($3)}' "$FINGERPRINTS"; }
 pinned_threshold() { awk -v c="$1" '$1=="threshold" && $2==c {print $3}' "$FINGERPRINTS"; }
 
@@ -244,7 +237,12 @@ import_keys() {
   fi
   local -a lines=()
   mapfile -t lines <"$FINGERPRINTS"
-  local line kw chain fp url tmp=$WORK/key
+  # One key that cannot be fetched or is refused costs that key, not the run.
+  # It used to end the loop, so a single Bitcoin builder's file moving upstream
+  # left a new host without the Monero and Litecoin keys as well, and refused
+  # --apply for every component.  Whether the keys held are enough is
+  # verify_manifest's question, and it counts signatures against the threshold.
+  local line kw chain fp url tmp=$WORK/key absent=0
   local -a got=()
   for line in "${lines[@]}"; do
     read -r kw chain fp url <<<"$line"
@@ -258,7 +256,7 @@ import_keys() {
     if ! fetch -o "$tmp" "$url" 2>/dev/null; then
       if (( have )); then stale=$((stale + 1)); continue; fi
       printf 'Could not fetch key %s from %s\n' "$fp" "$url" >&2
-      return 1
+      absent=$((absent + 1)); continue
     fi
     # gpgr, not bare gpg: the latter falls back to root's ~/.gnupg, which this
     # bundle deliberately never touches and which the update timer's sandbox
@@ -266,7 +264,7 @@ import_keys() {
     if ! gpgr --with-colons --import-options show-only --import "$tmp" >"$tmp.list" 2>/dev/null; then
       if (( have )); then stale=$((stale + 1)); continue; fi
       printf 'Could not read the key file fetched from %s\n' "$url" >&2
-      return 1
+      absent=$((absent + 1)); continue
     fi
     # Every primary fingerprint in the file, not just the first: the import
     # below takes the whole file, so checking only the first key would let an
@@ -274,18 +272,21 @@ import_keys() {
     mapfile -t got < <(awk -F: '$1=="pub"{p=1} $1=="fpr" && p {print toupper($10); p=0}' "$tmp.list")
     if (( ${#got[@]} != 1 )) || [[ ${got[0]} != "$fp" ]]; then
       printf 'Refusing key from %s: got %s, pinned %s\n' "$url" "${got[*]:-none}" "$fp" >&2
-      if (( have )); then stale=$((stale + 1)); continue; fi
-      return 1
+      if (( have )); then stale=$((stale + 1)); else absent=$((absent + 1)); fi
+      continue
     fi
-    gpgr --import "$tmp" >/dev/null 2>&1
+    if ! gpgr --import "$tmp" >/dev/null 2>&1; then
+      if (( have )); then stale=$((stale + 1)); else absent=$((absent + 1)); fi
+    fi
   done
-  if (( refresh && ! stale )); then
+  if (( refresh && ! stale && ! absent )); then
     touch "$stamp"
   fi
   if (( stale )); then
     printf 'Could not refresh %d release key(s); verifying against the copies already held.\n' \
       "$stale" >&2
   fi
+  (( ! absent ))
 }
 
 # Verify a chain's release manifest and echo the checksum of its x86_64 tarball.
@@ -396,7 +397,13 @@ latest_version() {
     bitcoin)  fetch https://api.github.com/repos/bitcoin/bitcoin/releases/latest | jq -r '.tag_name | ltrimstr("v")' ;;
     litecoin) fetch https://api.github.com/repos/litecoin-project/litecoin/releases/latest | jq -r '.tag_name | ltrimstr("v")' ;;
     monero)   fetch https://api.github.com/repos/monero-project/monero/releases/latest | jq -r '.tag_name | ltrimstr("v")' ;;
-    arti)     fetch https://crates.io/api/v1/crates/arti | jq -r '.crate.max_stable_version' ;;
+    # The registry's index, which is what cargo itself reads, and not the
+    # crates.io API: that answers curl's default User-Agent with 403, so arti was
+    # "unknown" on every check and --apply arti could not work.  One JSON object
+    # per release; a pre-release version never matches.
+    arti)     fetch https://index.crates.io/ar/ti/arti |
+                jq -r 'select(.yanked | not) | .vers | select(test("^[0-9]+([.][0-9]+)*$"))' |
+                sort -V | tail -n 1 ;;
   esac
 }
 
@@ -690,7 +697,9 @@ cmd_apply() {
   # The rebuild it hands over to downloads over the clearnet; see the README.
   settle_route
   route_ready || refuse_apply
-  import_keys || refuse_apply
+  # Not a refusal: a release without enough trusted signatures is refused by
+  # verify_manifest below, and arti, base and rust need none of these keys.
+  import_keys || echo 'Continuing with the release keys already held.' >&2
   for comp in "$@"; do
     case $comp in
       bitcoin|litecoin|monero|arti)
@@ -791,6 +800,11 @@ cmd_redeploy() {
     done
   fi
   check_base_drift "--redeploy ${comps[*]}" "${comps[@]}"
+  if (( arti )); then
+    refuse_downgrade arti "${chains[@]}"
+  else
+    refuse_downgrade "${chains[@]}"
+  fi
   prev_arti=$(deployed_value ARTI_IMAGE)
 
   remember_bundle_images
