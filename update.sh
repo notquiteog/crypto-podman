@@ -822,6 +822,7 @@ cmd_redeploy() {
     # Everything is about to be restarted anyway, which is the only safe moment
     # to rebuild the network underneath it.
     migrate_internal_network
+    install_host_guard
     restart_all_services
   else
     local -a units=()
@@ -834,6 +835,7 @@ cmd_redeploy() {
       # transaction, so it restarts once and the intent is on the page.
       if [[ $comp == monero ]]; then units+=(monero-wallet-rpc.service); fi
     done
+    install_host_guard
     systemctl restart "${units[@]}"
   fi
 
@@ -845,6 +847,11 @@ cmd_redeploy() {
   if (( arti )); then touched+=(arti); fi
   touched+=("${chains[@]}")
   wait_for_services "${touched[@]}"
+  for comp in "${chains[@]}"; do
+    case $comp in
+      bitcoin|litecoin) clear_avoid_reuse "$comp" "$comp-cli" ;;
+    esac
+  done
   remove_superseded_images
   printf 'Update complete.  Deployed images:\n'
   sed 's/^/  /' "$PREFIX/images.env"

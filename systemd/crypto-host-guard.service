@@ -1,0 +1,19 @@
+[Unit]
+Description=Keep the crypto containers away from host services
+# After the networks, because the rules name their bridges; before the
+# containers, so that none of them runs without the rules.
+Wants=crypto-network.service crypto-egress-network.service
+After=crypto-network.service crypto-egress-network.service nftables.service
+Before=arti.service bitcoin.service litecoin.service monero.service monero-wallet-rpc.service
+
+[Service]
+Type=exec
+ExecStartPre=/usr/local/libexec/crypto-host-guard apply
+ExecStart=/usr/local/libexec/crypto-host-guard watch
+# Stopping or restarting this leaves the rules in place.  To take them away:
+#   systemctl disable --now crypto-host-guard && /usr/local/libexec/crypto-host-guard remove
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

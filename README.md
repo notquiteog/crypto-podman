@@ -602,8 +602,11 @@ Coins that arrive at an address the wallet has already spent from count like any
 other. `setup.sh` used to create the Bitcoin and Litecoin wallets with
 `avoid_reuse`, which hid such coins from the balance and from sends: a top-up to
 an order after a sweep was seen by the store and could not be forwarded or
-refunded. New wallets do not have the flag, and a re-run clears it on an old one.
-Hidden coins then appear in the balance.
+refunded. New wallets do not have the flag, and `setup.sh`, or an `update.sh`
+that restarts the chain, clears it on an old one. Hidden coins then appear in the
+balance. It does this once per wallet, says so when there was something to clear,
+and prints the command that turns the flag back on. A flag you turn on afterwards
+stays on (`/etc/crypto-daemons/avoid-reuse-settled` is the record).
 
 To replace the RPC passwords, for example after they were shared by mistake:
 
@@ -646,6 +649,18 @@ Enforced:
   rather than depending on one — a wrong `proxy=` line fails closed instead of
   leaking. Arti alone is on `crypto-egress.network`, because it is the one
   process here that must reach the Tor network directly.
+* **No container can open a connection to the host.** A Podman bridge has a
+  gateway address that the host holds, so any service on the host that listens
+  on `0.0.0.0` was reachable from inside, the internal network included.
+  `crypto-host-guard.service` drops that in an nftables table of its own,
+  `inet crypto_host_guard`, which names only this bundle's two bridges and
+  subnets. No other rule on the host is read or changed. It is in place before
+  the containers start, and goes back by itself within moments when something
+  clears it (`systemctl reload nftables` starts with `flush ruleset`). The host
+  can still reach the containers. Both `setup.sh` and `update.sh` install it. If
+  it cannot be applied they say so and the nodes run without it. To remove it:
+  `systemctl disable --now crypto-host-guard`, then
+  `/usr/local/libexec/crypto-host-guard remove`.
 * Bitcoin and Litecoin accept RPC only from Arti's address on their bridge,
   not from the whole subnet. Core always permits loopback in addition, which is
   what each container's own health check uses.
@@ -911,8 +926,9 @@ changes. The RPC credentials remain the real lock.
   If the host uses chrony or ntpsec instead of `systemd-timesyncd`, `setup.sh`
   says so and leaves clock synchronisation to you. Both Core daemons and Monero
   handle a badly skewed clock poorly.
-* Review firewall rules separately.  This bundle publishes no ports, but it
-  does not overwrite an existing host firewall.
+* Review firewall rules separately.  This bundle publishes no ports, and apart
+  from its own `crypto_host_guard` table (see "Security posture") it does not
+  touch the host's firewall.
 * To update an image, use `update.sh` (see "Applying security updates"), and
   read the chain's upgrade notes first. `/etc/crypto-daemons/images.env`
   records exactly which images the installed units run.
@@ -935,6 +951,14 @@ the DNS lookup should fail too:
 
 ```bash
 sudo podman exec bitcoin bash -c 'exec 3<>/dev/tcp/1.1.1.1/443' ; echo "exit=$?"
+```
+
+To confirm no container can reach the host, with a listener on the host that
+they could otherwise connect to (the second command should time out):
+
+```bash
+sudo nft list table inet crypto_host_guard
+sudo podman exec bitcoin timeout 5 bash -c 'exec 3<>/dev/tcp/10.89.0.1/22' ; echo "exit=$?"
 ```
 
 To see which network each container is on:

@@ -247,6 +247,54 @@ install_quadlets() {
   fi
 }
 
+install_host_guard() {
+  # See host-guard.sh for what it does and what it leaves alone.  Installed
+  # outside the bundle, so that moving or deleting the checkout does not leave
+  # the next boot without it.  Not fatal: nodes that run without this rule set
+  # are where every host was before it existed, and a stopped node is worse.
+  # After migrate_internal_network, whose new network can have a bridge of
+  # another name; the service starts the networks itself.
+  install -d -m 0755 /usr/local/libexec
+  install -m 0755 "$BUNDLE_DIR/host-guard.sh" /usr/local/libexec/crypto-host-guard
+  install -m 0644 "$BUNDLE_DIR/systemd/crypto-host-guard.service" \
+    /etc/systemd/system/crypto-host-guard.service
+  systemctl daemon-reload
+  systemctl enable --quiet crypto-host-guard.service || true
+  if ! systemctl restart crypto-host-guard.service; then
+    echo 'WARNING: the rules that keep the containers away from host services are NOT' >&2
+    echo 'in force.  The nodes run without them.  See journalctl -u crypto-host-guard.' >&2
+  fi
+}
+
+clear_avoid_reuse() {
+  # avoid_reuse hides coins.  With it on, whatever arrives at an address that
+  # has already been spent from -- a buyer topping up an order after a sweep --
+  # is left out of getbalance and never picked for a send: the store counts the
+  # payment while the wallet says it holds nothing.  Wallets made before this
+  # bundle stopped setting the flag get it cleared, by setup.sh and by update.sh
+  # when it restarts that chain.  It is a setting kept in the wallet, not a key.
+  #
+  # Once per wallet, ever: the record is kept whether or not there was anything
+  # to clear, so an operator who turns the flag on afterwards keeps it on.
+  local container=$1 cli=$2 info settled="$PREFIX/avoid-reuse-settled"
+  if grep -qsx "$container" "$settled"; then return 0; fi
+  # No wallet loaded, or none of that name: nothing to settle yet.
+  info=$(podman exec "$container" "$cli" -datadir=/data -rpcwallet=default getwalletinfo 2>/dev/null) || return 0
+  if grep -Eq '"avoid_reuse"[[:space:]]*:[[:space:]]*true' <<<"$info"; then
+    podman exec "$container" "$cli" -datadir=/data -rpcwallet=default \
+      setwalletflag avoid_reuse false >/dev/null
+    cat <<CHANGED
+
+CHANGED: the $container wallet's avoid_reuse flag was on and is now off.
+Coins sent to an address it had already spent from now count in the balance and
+can be spent.  This is done once; to turn the flag back on, and have it stay on:
+  sudo podman exec $container $cli -datadir=/data -rpcwallet=default setwalletflag avoid_reuse true
+
+CHANGED
+  fi
+  printf '%s\n' "$container" >>"$settled"
+}
+
 check_update_route_choice() {
   # Called before anything is changed, so a typo stops the run up front
   # rather than after an hour of image builds.

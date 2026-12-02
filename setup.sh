@@ -273,7 +273,7 @@ initialize_secrets() {
 ensure_core_wallet() {
   # Litecoin Core is Bitcoin Core 0.21-based and rejects descriptor wallets
   # outright, so the wallet type is per-chain rather than assumed.
-  local container=$1 cli=$2 passphrase_var=$3 address_var=$4 descriptors=$5 wallet_list address info
+  local container=$1 cli=$2 passphrase_var=$3 address_var=$4 descriptors=$5 wallet_list address
   wait_for_core_rpc "$container" "$cli"
   wallet_list=$(podman exec "$container" "$cli" -datadir=/data listwalletdir)
   if ! grep -Eq '"name"[[:space:]]*:[[:space:]]*"default"' <<<"$wallet_list"; then
@@ -289,18 +289,7 @@ ensure_core_wallet() {
       "passphrase=${!passphrase_var}" avoid_reuse=false "descriptors=${descriptors}" |
       podman exec -i "$container" "$cli" -datadir=/data -named -stdin createwallet >/dev/null
   fi
-  info=$(podman exec "$container" "$cli" -datadir=/data -rpcwallet=default getwalletinfo)
-  # avoid_reuse hides coins.  With it on, whatever arrives at an address that
-  # has already been spent from -- a buyer topping up an order after a sweep --
-  # is left out of getbalance and never picked for a send: the store counts the
-  # payment while the wallet says it holds nothing.  Wallets made before this
-  # bundle stopped setting the flag get it cleared here.  It is a setting kept
-  # in the wallet, not a key, and `setwalletflag avoid_reuse true` puts it back.
-  if grep -Eq '"avoid_reuse"[[:space:]]*:[[:space:]]*true' <<<"$info"; then
-    podman exec "$container" "$cli" -datadir=/data -rpcwallet=default \
-      setwalletflag avoid_reuse false >/dev/null
-    echo "$container: turned off the wallet's avoid_reuse flag; coins sent to an already used address now count and can be spent."
-  fi
+  clear_avoid_reuse "$container" "$cli"
   if ! grep -q "^${address_var}=" "$PREFIX/secrets/default-wallet-addresses.env"; then
     address=$(podman exec "$container" "$cli" -datadir=/data -rpcwallet=default getnewaddress default bech32)
     # Never record an empty address: it would mask a failed wallet setup and be
@@ -1093,6 +1082,7 @@ main() {
   install_quadlets
   write_images_env
   migrate_internal_network
+  install_host_guard
   restart_chain_services
 
   ensure_core_wallet bitcoin bitcoin-cli BITCOIN_WALLET_PASSPHRASE BITCOIN_DEFAULT_ADDRESS true

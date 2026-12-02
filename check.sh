@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Syntax and lint gate for the four scripts in this bundle (lib.sh, setup.sh,
-# update.sh, and this one).
+# Syntax and lint gate for the five scripts in this bundle (lib.sh, setup.sh,
+# update.sh, host-guard.sh, and this one).
 #
 # Worth having because update.sh rewrites lib.sh and the Containerfiles in
 # place, and root sources lib.sh on the very next invocation, so a bad rewrite
@@ -10,7 +10,7 @@
 set -Eeuo pipefail
 cd -- "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-scripts=(lib.sh setup.sh update.sh check.sh)
+scripts=(lib.sh setup.sh update.sh host-guard.sh check.sh)
 
 for f in "${scripts[@]}"; do
   bash -n "$f"
