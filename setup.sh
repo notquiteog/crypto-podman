@@ -57,6 +57,8 @@ Environment:
                            request through Arti; direct sends them from this
                            host's own address.  Unset on a re-run keeps what
                            the host already has.
+  ALLOW_DOWNGRADE          yes to deploy a component older than the one this
+                           host runs, which is refused otherwise.
   RESTART_ARTI             yes/no, for --add-rpc-client.  Default yes: when
                            restricted discovery is on for the service, restart
                            Arti so the new key takes effect.  no leaves that
@@ -88,11 +90,13 @@ maybe_install_podman_desktop() {
         echo "Podman Desktop user does not exist: $desktop_user" >&2
         return 1
       fi
-      apt-get install -y --no-install-recommends flatpak
+      # || return: the caller runs this under ||, where set -e does not apply,
+      # and a failed install used to end in "Podman Desktop installed".
+      apt-get install -y --no-install-recommends flatpak || return 1
       runuser -u "$desktop_user" -- env HOME="$desktop_home" \
-        flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
+        flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo || return 1
       runuser -u "$desktop_user" -- env HOME="$desktop_home" \
-        flatpak install -y --user flathub io.podman_desktop.PodmanDesktop
+        flatpak install -y --user flathub io.podman_desktop.PodmanDesktop || return 1
       echo "Podman Desktop installed for $desktop_user."
       ;;
     ''|n|no) ;;
@@ -153,7 +157,9 @@ require_free_space() {
   # the chains had synced, 150 GiB was no longer free, and could not be.  So
   # what is already held counts toward the budget, down to the 25 GiB that
   # update.sh --check reports as LOW (or MIN_FREE_GIB, if that is lower).
-  held=$(du -s --block-size=1G "$DATA_DIR" 2>/dev/null | cut -f1) || held=0
+  # du exits 1 when a file disappears under it, which a running node's database
+  # does all the time; its total is still printed, and still right enough.
+  held=$({ du -s --block-size=1G "$DATA_DIR" 2>/dev/null || true; } | cut -f1)
   [[ $held =~ ^[0-9]+$ ]] || held=0
   if (( held > 1 )); then
     floor=$(( budget < 25 ? budget : 25 ))
@@ -249,9 +255,11 @@ initialize_secrets() {
   if ! grep -q '^MONERO_WALLET_RPC_USER=' "$credential_file"; then printf 'MONERO_WALLET_RPC_USER=monerowalletrpc\n' >>"$credential_file"; fi
   load_credentials
 
-  [[ -f $PREFIX/secrets/bitcoin-rpcauth.conf ]] || rpcauth_line "$BITCOIN_RPC_USER" "$BITCOIN_RPC_PASSWORD" >"$PREFIX/secrets/bitcoin-rpcauth.conf"
-  [[ -f $PREFIX/secrets/litecoin-rpcauth.conf ]] || rpcauth_line "$LITECOIN_RPC_USER" "$LITECOIN_RPC_PASSWORD" >"$PREFIX/secrets/litecoin-rpcauth.conf"
-  [[ -f $PREFIX/secrets/monero-rpc.conf ]] || printf 'rpc-login=%s:%s\n' "$MONERO_RPC_USER" "$MONERO_RPC_PASSWORD" >"$PREFIX/secrets/monero-rpc.conf"
+  # -s, not -f: a run that stopped while writing one of these left it empty, and
+  # an empty one was then kept for good, with every RPC login answered 401.
+  [[ -s $PREFIX/secrets/bitcoin-rpcauth.conf ]] || rpcauth_line "$BITCOIN_RPC_USER" "$BITCOIN_RPC_PASSWORD" >"$PREFIX/secrets/bitcoin-rpcauth.conf"
+  [[ -s $PREFIX/secrets/litecoin-rpcauth.conf ]] || rpcauth_line "$LITECOIN_RPC_USER" "$LITECOIN_RPC_PASSWORD" >"$PREFIX/secrets/litecoin-rpcauth.conf"
+  [[ -s $PREFIX/secrets/monero-rpc.conf ]] || printf 'rpc-login=%s:%s\n' "$MONERO_RPC_USER" "$MONERO_RPC_PASSWORD" >"$PREFIX/secrets/monero-rpc.conf"
   printf '%s\n' "$MONERO_WALLET_PASSWORD" >"$PREFIX/secrets/monero-wallet-password"
   printf 'rpc-login=%s:%s\ndaemon-login=%s:%s\n' \
     "$MONERO_WALLET_RPC_USER" "$MONERO_WALLET_RPC_PASSWORD" \
@@ -265,17 +273,34 @@ initialize_secrets() {
 ensure_core_wallet() {
   # Litecoin Core is Bitcoin Core 0.21-based and rejects descriptor wallets
   # outright, so the wallet type is per-chain rather than assumed.
-  local container=$1 cli=$2 passphrase_var=$3 address_var=$4 descriptors=$5 wallet_list address
+  local container=$1 cli=$2 passphrase_var=$3 address_var=$4 descriptors=$5 wallet_list address info
   wait_for_core_rpc "$container" "$cli"
   wallet_list=$(podman exec "$container" "$cli" -datadir=/data listwalletdir)
   if ! grep -Eq '"name"[[:space:]]*:[[:space:]]*"default"' <<<"$wallet_list"; then
+    # An export left by an earlier wallet would make the capture step below
+    # believe this new one is already backed up.
+    case $container in
+      bitcoin)  set_aside "$PREFIX/secrets/bitcoin-wallet-descriptors.json" ;;
+      litecoin) set_aside "$PREFIX/secrets/litecoin-wallet-dump.txt" ;;
+    esac
     # -stdin reads the named arguments from stdin rather than argv, so the
     # passphrase never appears in the host process table.
     printf '%s\n' wallet_name=default disable_private_keys=false blank=false \
-      "passphrase=${!passphrase_var}" avoid_reuse=true "descriptors=${descriptors}" |
+      "passphrase=${!passphrase_var}" avoid_reuse=false "descriptors=${descriptors}" |
       podman exec -i "$container" "$cli" -datadir=/data -named -stdin createwallet >/dev/null
   fi
-  podman exec "$container" "$cli" -datadir=/data -rpcwallet=default getwalletinfo >/dev/null
+  info=$(podman exec "$container" "$cli" -datadir=/data -rpcwallet=default getwalletinfo)
+  # avoid_reuse hides coins.  With it on, whatever arrives at an address that
+  # has already been spent from -- a buyer topping up an order after a sweep --
+  # is left out of getbalance and never picked for a send: the store counts the
+  # payment while the wallet says it holds nothing.  Wallets made before this
+  # bundle stopped setting the flag get it cleared here.  It is a setting kept
+  # in the wallet, not a key, and `setwalletflag avoid_reuse true` puts it back.
+  if grep -Eq '"avoid_reuse"[[:space:]]*:[[:space:]]*true' <<<"$info"; then
+    podman exec "$container" "$cli" -datadir=/data -rpcwallet=default \
+      setwalletflag avoid_reuse false >/dev/null
+    echo "$container: turned off the wallet's avoid_reuse flag; coins sent to an already used address now count and can be spent."
+  fi
   if ! grep -q "^${address_var}=" "$PREFIX/secrets/default-wallet-addresses.env"; then
     address=$(podman exec "$container" "$cli" -datadir=/data -rpcwallet=default getnewaddress default bech32)
     # Never record an empty address: it would mask a failed wallet setup and be
@@ -288,9 +313,29 @@ ensure_core_wallet() {
   fi
 }
 
+set_aside() {
+  # Keeps a recovery file that a new wallet is about to take the place of, under
+  # a name nothing here writes to.  It may be the only copy of an older wallet's
+  # keys.  --shred-recovery knows about these names too.
+  local file=$1 kept
+  [[ -s $file ]] || return 0
+  kept="$file.earlier-$(date +%Y%m%d-%H%M%S)"
+  mv -n -- "$file" "$kept"
+  echo "Kept the recovery file of an earlier wallet as $kept" >&2
+}
+
 ensure_monero_wallet() {
   local recovery_file="$PREFIX/secrets/monero-default-wallet-recovery.txt"
-  if [[ ! -s $DATA_DIR/monero-wallet/default.keys ]]; then
+  local wallets="$DATA_DIR/monero-wallet"
+  local staging="$wallets/.creating"
+  if [[ ! -s $wallets/default.keys ]]; then
+    # Made in a directory of its own, and moved into place only once the seed
+    # has been read back.  Created in place, a run that stopped in between left
+    # a wallet that every later run took for a finished one, so it was used,
+    # and funded, with no seed ever recorded.  Nothing in the staging directory
+    # has had its address shown to anyone, so starting over loses nothing.
+    rm -rf -- "$staging"
+    install -d -m 0700 "$staging"
     # Keep all CLI output (including the mnemonic) out of the terminal/journal.
     # The temporary CLI runs offline: it only creates the encrypted wallet.
     # The trailing `seed` command re-prompts for the password on stdin even when
@@ -299,24 +344,32 @@ ensure_monero_wallet() {
     # mnemonic, leaving a funded wallet with no seed backup.
     printf '%s\n' "$MONERO_WALLET_PASSWORD" | podman run --rm -i --network none --user 0 \
       --entrypoint monero-wallet-cli \
-      -v "$DATA_DIR/monero-wallet:/wallets" \
+      -v "$staging:/wallets" \
       -v "$PREFIX/secrets/monero-wallet-password:/secrets/monero-wallet-password:ro" \
       "$MONERO_IMAGE" --generate-new-wallet /wallets/default \
       --password-file /secrets/monero-wallet-password \
-      --mnemonic-language English --offline --create-address-file seed >"$recovery_file"
-    chmod 0600 "$recovery_file"
-    [[ -s $DATA_DIR/monero-wallet/default.keys ]] || {
-      echo 'Monero wallet creation failed; inspect the protected recovery output.' >&2
-      return 1
-    }
-    if grep -q 'Error:' "$recovery_file"; then
-      echo 'Monero mnemonic was not captured; refusing to leave a wallet with no seed backup.' >&2
-      echo "Remove $DATA_DIR/monero-wallet/default* and rerun after investigating." >&2
+      --mnemonic-language English --offline --create-address-file seed >"$recovery_file.new"
+    chmod 0600 "$recovery_file.new"
+    if [[ ! -s $staging/default.keys || ! -s $staging/default.address.txt ]] ||
+       grep -q 'Error:' "$recovery_file.new" ||
+       [[ $(monero_mnemonic "$recovery_file.new") == unavailable ]]; then
+      echo 'Monero wallet creation failed, or its seed could not be read back.  No wallet was' >&2
+      echo "put in place.  monero-wallet-cli's own output is in $recovery_file.new" >&2
       return 1
     fi
+    set_aside "$recovery_file"
+    mv -f -- "$recovery_file.new" "$recovery_file"
+    # The .keys file last: it is what the test above, and every later run, goes by.
+    mv -f -- "$staging/default" "$wallets/default"
+    mv -f -- "$staging/default.address.txt" "$wallets/default.address.txt"
+    mv -f -- "$staging/default.keys" "$wallets/default.keys"
+    rmdir -- "$staging"
+  elif [[ -s $recovery_file && $(monero_mnemonic) == unavailable ]]; then
+    echo 'WARNING: the Monero wallet exists but its seed was never recorded.  Read it from the' >&2
+    echo 'wallet now; the command is in README.md, under "Wallet recovery material".' >&2
   fi
   if ! grep -q '^MONERO_DEFAULT_ADDRESS=' "$PREFIX/secrets/default-wallet-addresses.env"; then
-    printf 'MONERO_DEFAULT_ADDRESS=%s\n' "$(tr -d '\r\n' <"$DATA_DIR/monero-wallet/default.address.txt")" >>"$PREFIX/secrets/default-wallet-addresses.env"
+    printf 'MONERO_DEFAULT_ADDRESS=%s\n' "$(tr -d '\r\n' <"$wallets/default.address.txt")" >>"$PREFIX/secrets/default-wallet-addresses.env"
   fi
 }
 
@@ -372,7 +425,7 @@ capture_litecoin_dump() {
 }
 
 monero_mnemonic() {
-  local f="$PREFIX/secrets/monero-default-wallet-recovery.txt"
+  local f=${1:-$PREFIX/secrets/monero-default-wallet-recovery.txt}
   [[ -s $f ]] || { printf 'unavailable'; return 0; }
   awk '/^[a-z]+( [a-z]+)*$/ { for (i = 1; i <= NF; i++) w[++n] = $i }
        END { if (n >= 25) { for (i = n - 24; i <= n; i++) printf "%s%s", w[i], (i < n ? " " : "") }
@@ -425,11 +478,18 @@ LTCHDR
 }
 
 recovery_files() {
+  # The last three are what an interrupted run or a replaced wallet leaves: the
+  # seed before it is accepted, the cleartext Litecoin dump before it is moved
+  # out of the chain data directory, and the files set_aside kept.  They hold
+  # spend keys like the rest.
   printf '%s\n' \
     "$PREFIX/secrets/wallet-recovery.txt" \
     "$PREFIX/secrets/bitcoin-wallet-descriptors.json" \
     "$PREFIX/secrets/litecoin-wallet-dump.txt" \
-    "$PREFIX/secrets/monero-default-wallet-recovery.txt"
+    "$PREFIX/secrets/monero-default-wallet-recovery.txt" \
+    "$PREFIX/secrets/monero-default-wallet-recovery.txt.new" \
+    "$DATA_DIR/litecoin/wallet-dump.txt" \
+    "$PREFIX"/secrets/*.earlier-*
 }
 
 shred_recovery() {
@@ -909,9 +969,69 @@ install_configs() {
   install -m 0600 "$PREFIX/secrets/litecoin-rpcauth.conf" "$PREFIX/litecoin-rpcauth.conf"
 }
 
+require_amd64() {
+  # Every Containerfile downloads the x86_64 release.  On another architecture
+  # the images build without complaint -- nothing in the build runs the daemon
+  # -- and the services then restart for ever on "Exec format error".
+  local arch
+  arch=$(uname -m)
+  if [[ $arch != x86_64 ]]; then
+    printf 'This bundle installs the x86_64 releases of the daemons; this host is %s.\n' "$arch" >&2
+    echo 'Nothing was changed.' >&2
+    exit 1
+  fi
+}
+
+refuse_wallet_mismatch() {
+  # Two ways a re-run could lose a wallet, both checked before anything is
+  # touched.  Wallet files gone while this host's records say it had them --
+  # usually the data disk is not mounted: a run went on to make new, empty
+  # wallets, wrote the new Monero seed over the only copy of the old one, and
+  # kept printing the old receive address.  And the reverse, /etc lost while the
+  # wallets are still here: a run made up new passphrases and printed them as
+  # the ones that open the wallets.
+  local entry name path secret records="$PREFIX/secrets/default-wallet-addresses.env"
+  local credentials="$PREFIX/secrets/rpc-credentials.env"
+  local -a gone=() unopenable=()
+  for entry in \
+    "BITCOIN_DEFAULT_ADDRESS $DATA_DIR/bitcoin/wallets/default BITCOIN_WALLET_PASSPHRASE" \
+    "LITECOIN_DEFAULT_ADDRESS $DATA_DIR/litecoin/wallets/default LITECOIN_WALLET_PASSPHRASE" \
+    "MONERO_DEFAULT_ADDRESS $DATA_DIR/monero-wallet/default.keys MONERO_WALLET_PASSWORD"; do
+    read -r name path secret <<<"$entry"
+    if [[ ! -e $path ]]; then
+      if grep -qs "^$name=" "$records"; then gone+=("$path  ($name)"); fi
+    elif ! grep -qs "^$secret=" "$credentials"; then
+      unopenable+=("$path  ($secret)")
+    fi
+  done
+  if (( ${#gone[@]} )); then
+    {
+      echo 'This host has had these wallets, and their files are not there now:'
+      printf '  %s\n' "${gone[@]}"
+      echo "Is the disk for $DATA_DIR mounted?  Mount it, or restore the files, and run this again."
+      echo 'To give a wallet up and have a new, empty one made in its place, first delete its'
+      echo "line (the name in brackets) from $records"
+      echo 'Nothing was changed.'
+    } >&2
+    exit 1
+  fi
+  if (( ${#unopenable[@]} )); then
+    {
+      echo 'These wallets exist, but this host no longer has the passphrase that opens them:'
+      printf '  %s\n' "${unopenable[@]}"
+      echo "Put $credentials back from your backup and run this again."
+      echo 'A new passphrase made up here would not open them.  Nothing was changed.'
+    } >&2
+    exit 1
+  fi
+}
+
 main() {
   require_root
   check_update_route_choice
+  require_amd64
+  refuse_wallet_mismatch
+  refuse_downgrade arti bitcoin litecoin monero
   # Only the two build base images come from a registry, and both must still be
   # immutable: they are the root of trust for every binary built below.
   resolve_base_images

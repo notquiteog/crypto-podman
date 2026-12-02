@@ -66,7 +66,8 @@ months on Litecoin, for about 19 GB of extra disk across the two.
 
 ## Before installing
 
-1. Use a fresh, supported Debian 13 host with enough fast, redundant storage.
+1. Use a fresh, supported Debian 13 host (amd64; `setup.sh` refuses any other
+   architecture, since the daemon releases it installs are x86_64) with enough fast, redundant storage.
    Podman 5.0 or later is expected — Debian 13 ships 5.4, and that is what this
    bundle is tested against. `setup.sh` warns on anything older rather than
    refusing; the Quadlet syntax used here does still convert on Podman 4.9.
@@ -103,6 +104,14 @@ That is the whole install.  It is idempotent, so re-running it after a change
 or a failed attempt is safe.  It asks one optional question (whether to install
 Podman Desktop, default no); set `INSTALL_PODMAN_DESKTOP=no` to skip even that
 and run completely unattended.
+
+A re-run stops before touching anything in three cases. Wallet files this host
+had are gone (usually `/srv/crypto-daemons` is not mounted): going on would make
+new, empty wallets in their place. The wallets are there but the credentials
+file that opens them is not: restore it from your backup. Or this copy of the
+bundle would deploy an older component than the host runs, as recorded in
+`images.env`; `update.sh --redeploy` refuses that too, and `ALLOW_DOWNGRADE=yes`
+overrides it for a deliberate rollback. Read that release's notes first.
 
 A re-run reinstalls `bitcoin.conf`, `litecoin.conf` and `monero.conf` from this
 bundle, so hand edits to those (a changed `prune`, for example) do not survive
@@ -408,7 +417,8 @@ fingerprint of every signer this bundle accepts, and how many must agree.
 Key material itself is fetched from the projects' own repositories at check
 time, but nothing is imported unless its fingerprint already appears in that
 file, so the download does not have to be trusted — only the list, which is
-reviewable in git. Keys already held are fetched again once a week, so a
+reviewable in git. A key that cannot be fetched is reported and skipped; whether
+the ones held are enough is decided by the threshold. Keys already held are fetched again once a week, so a
 revocation or a renewed expiry date published upstream reaches the keyring; a
 refresh that fails is reported in one line and the copy already held is used. Keys go into a keyring under `/etc/crypto-daemons/keys`
 rather than root's, so verifying a release never widens what the rest of the
@@ -504,16 +514,35 @@ That shreds `wallet-recovery.txt`, `bitcoin-wallet-descriptors.json`,
 requiring you to type `SHRED`. It leaves the RPC credentials and wallet
 passphrases alone, since the daemons need those to run.
 
+Files left by an interrupted run or by an earlier, replaced wallet (`*.earlier-*`
+in the secrets directory) hold spend keys too, and are listed and shredded with
+the rest.
+
 Three things to know before you do it:
 
 * **The Monero mnemonic exists nowhere else on the host.** Afterwards it can
-  only be recovered from the wallet itself, using the wallet password from
-  `rpc-credentials.env` with `monero-wallet-cli`.
+  only be recovered from the wallet itself, using `MONERO_WALLET_PASSWORD` from
+  `rpc-credentials.env` with `monero-wallet-cli`. Stop the wallet RPC first, and
+  type the password both times it is asked for:
+
+  ```bash
+  sudo systemctl stop monero-wallet-rpc
+  sudo podman run --rm -it --network none --user 0 --entrypoint monero-wallet-cli \
+    -v /srv/crypto-daemons/monero-wallet:/wallets \
+    "$(sudo sed -n 's/^MONERO_IMAGE=//p' /etc/crypto-daemons/images.env)" \
+    --wallet-file /wallets/default --offline seed
+  sudo systemctl start monero-wallet-rpc
+  ```
 * **The Bitcoin and Litecoin exports are derived from their wallets**, so a
   later full run of `setup.sh` recreates them. Shred again after any such run.
 * `shred` cannot promise much on a copy-on-write or journalling filesystem, or
   on flash with wear levelling. Treat it as closing the obvious hole, not as
   forensic erasure.
+
+A Litecoin dump cannot be put back through this node: `importwallet` refuses on
+a pruned one ("Importing wallets is disabled when blocks are pruned"). Restore it
+on an unpruned Litecoin Core. Copying `wallets/default` back, with its passphrase,
+works here as long as the blocks since that copy have not been pruned.
 
 ## Reboots
 
@@ -543,6 +572,26 @@ separate, authenticated, spend-capable wallet RPC service.
 
 For CryptoStore, the end of `connection-details.txt` says which box on the
 store's Nodes page takes which value (see "Install").
+
+Coins that arrive at an address the wallet has already spent from count like any
+other. `setup.sh` used to create the Bitcoin and Litecoin wallets with
+`avoid_reuse`, which hid such coins from the balance and from sends: a top-up to
+an order after a sweep was seen by the store and could not be forwarded or
+refunded. New wallets do not have the flag, and a re-run clears it on an old one.
+Hidden coins then appear in the balance.
+
+To replace the RPC passwords, for example after they were shared by mistake:
+
+```bash
+sudo sed -i '/_RPC_PASSWORD=/d' /etc/crypto-daemons/secrets/rpc-credentials.env
+sudo rm /etc/crypto-daemons/secrets/{bitcoin-rpcauth,litecoin-rpcauth,monero-rpc}.conf
+sudo ./setup.sh
+```
+
+That makes new ones, restarts the daemons with them and prints them. Do both of
+the first two commands: editing the credentials file alone changes what is
+printed and not what Bitcoin and Litecoin accept. Never change a
+`*_WALLET_PASSPHRASE` or `MONERO_WALLET_PASSWORD` line; those open the wallets.
 
 Default receive addresses are in
 `/etc/crypto-daemons/secrets/default-wallet-addresses.env`. RPC credentials
@@ -745,7 +794,8 @@ changes. The RPC credentials remain the real lock.
 * All three chains proxy every outbound connection through Arti and none of
   them restricts peers to onion.  None accepts inbound P2P connections.  RPC remains unauthenticated at the onion layer
   but is protected by daemon authentication; treat an onion address as private
-  and rotate credentials if it is shared unexpectedly.
+  and rotate credentials if it is shared unexpectedly (see "Connecting a
+  client").
 * Bitcoin and Litecoin wallets are encrypted and start locked. A send requires
   an authenticated RPC call to unlock the selected wallet for a short period,
   then a send call, then `walletlock`. Monero wallet RPC remains a fully
