@@ -1,7 +1,7 @@
 ARG RUST_IMAGE
 ARG RUNTIME_IMAGE
 FROM ${RUST_IMAGE} AS build
-ARG ARTI_VERSION=2.5.1
+ARG ARTI_VERSION=2.9.0
 # restricted-discovery is compiled in but left off in config/arti.toml.  The
 # feature is gated at build time, so without it here Arti refuses to start on
 # a config that asks for client authorization at all.

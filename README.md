@@ -161,7 +161,7 @@ sudo BASE_IMAGE='docker.io/library/debian@sha256:...' ARTI_RUST_IMAGE='docker.io
 ### Verifying or refreshing the build bases
 
 The defaults in `lib.sh` are the `docker.io/library/debian:trixie-slim` and
-`docker.io/library/rust:1-trixie` indexes as resolved on 2026-08-20.  Both are
+`docker.io/library/rust:1-trixie` indexes as resolved on 2026-12-02.  Both are
 Debian 13, which matches the host this bundle targets and keeps the glibc of
 the image that compiles arti in step with the image that runs it.
 
@@ -193,9 +193,9 @@ own keys:
 
 | Chain | Version | Manifest | Signature checked against |
 |---|---|---|---|
-| Bitcoin Core | 31.1 | `bitcoincore.org` `SHA256SUMS.asc` | 4 Guix builder keys from `bitcoin-core/guix.sigs` |
-| Monero | 0.18.5.1 | `getmonero.org` `hashes.txt` | binaryFate `81AC 591F E9C4 B65C 5806 AFC3 F0AF 4D46 2A0B DF92` |
-| Litecoin Core | 0.21.5.6 | GitHub release `SHA256SUMS.asc` | David Burkett `D356 21D5 3A1C C6A3 4567 58D0 3620 E9D3 87E5 5666` |
+| Bitcoin Core | 32.1 | `bitcoincore.org` `SHA256SUMS.asc` | 8 Guix builder keys (4 required) from `bitcoin-core/guix.sigs` |
+| Monero | 0.18.5.4 | `getmonero.org` `hashes.txt` | binaryFate `81AC 591F E9C4 B65C 5806 AFC3 F0AF 4D46 2A0B DF92` |
+| Litecoin Core | 0.21.5.8 | GitHub release `SHA256SUMS.asc` | David Burkett `D356 21D5 3A1C C6A3 4567 58D0 3620 E9D3 87E5 5666` |
 
 **Litecoin caveat:** its manifest carries exactly one signature, and that
 signing key is expired. The signature is cryptographically valid and the key
@@ -209,7 +209,7 @@ corresponding Containerfile. Changing a version means updating both the version
 and its checksum together.
 
 Those digests are the images this bundle was tested against: Bitcoin Core
-31.1, Litecoin Core 0.21.5.6, and Monero 0.18.5.1 — the versions in the table
+32.1, Litecoin Core 0.21.5.8, and Monero 0.18.5.4 — the versions in the table
 above and in `containers/*.Containerfile`, which are the only places a version
 is declared. Review them yourself before trusting them with funds. If you substitute others, note that the
 Quadlets bypass each image's entrypoint and invoke `bitcoind`, `litecoind`,
@@ -277,12 +277,12 @@ Fetching through Tor, via Arti at 10.89.0.10:9150.
 
 Component  Status       Detail
 ---------------------------------------------------------------
-  bitcoin   UPDATE       31.1 -> 31.2  (11 trusted sigs)
-                         sha256:b80d9c3e04da78fb6f0569685673418cf686fadba9042d926d13fb87ff503f9e
-  litecoin  current      0.21.5.6
-  monero    current      0.18.5.1
-  arti      current      2.5.1
-  base      UPDATE       sha256:3a39a05… -> sha256:9c1e77b…
+  bitcoin   UPDATE       32.1 -> 32.2  (8 trusted sigs)
+                         sha256:4c1d7e…
+  litecoin  current      0.21.5.8
+  monero    current      0.18.5.4
+  arti      current      2.9.0
+  base      UPDATE       sha256:8aa5a7b… -> sha256:9c1e77b…
   disk      ok           412 GiB free on /srv/crypto-daemons
 ```
 
@@ -388,6 +388,31 @@ same `BASE_IMAGE` again, or `--redeploy` everything onto the bundle's pin.
 `sudo ./update.sh --redeploy` rebuilds and restarts from the pins exactly as
 they stand, without consulting upstream. Use it after editing a Containerfile
 by hand.
+
+### Moving an existing host to the pins of 2026-12-02
+
+A host set up before then runs Bitcoin Core 31.1, Litecoin Core 0.21.5.6, Monero
+0.18.5.1 and Arti 2.5.1. Copy the new bundle over and re-run `sudo ./setup.sh`,
+which is preferred because it also brings the new configs, or run
+`sudo ./update.sh --redeploy`, which keeps the installed configs; the new releases
+accept those too. `setup.sh` prints the recovery material again and recreates the
+Bitcoin and Litecoin exports, so run `--shred-recovery` again if you had.
+Back up the two `wallets` directories, `monero-wallet` and `arti` first, as for any
+release. What changes:
+
+* **Bitcoin Core 32.1** answers 16 connected RPC clients at once by default and
+  leaves the rest hanging, so `bitcoin.conf` sets `rpcmaxconnections=256`. With
+  `--redeploy` only, add that line to `/etc/crypto-daemons/bitcoin.conf` and
+  restart `bitcoin`. Wallet files and the pruned chain are used as they are, and
+  fee estimates move to `fees/` on first start.
+* **Litecoin Core 0.21.5.8** carries a soft fork at block 3,172,640. A node left on
+  0.21.5.6 would follow blocks the rest of the network rejects if one were mined
+  against the new rule, so do not stay behind.
+* **Monero 0.18.5.4** has no new options to set. The wallet RPC's config now names
+  a ring database inside the wallet directory, where it can be written.
+* **Arti 2.9.0** replaces a Tor directory authority and fixes several remotely
+  triggered faults. Onion addresses and the config file carry over unchanged; see
+  the next section for what to watch.
 
 ### After an Arti update
 

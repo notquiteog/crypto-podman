@@ -4,8 +4,8 @@
 ARG FETCH_IMAGE
 ARG RUNTIME_IMAGE
 FROM ${FETCH_IMAGE} AS fetch
-ARG LITECOIN_VERSION=0.21.5.6
-ARG LITECOIN_SHA256=3c0a217651a431ef446641669a0b74ce7dbcd9b9ed1a118fc830b8f6779ee83f
+ARG LITECOIN_VERSION=0.21.5.8
+ARG LITECOIN_SHA256=43200c9f9d65ebc126ea5833ca9429e144c4b3273da6bb9f4e89fd7450ab1be9
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /dl

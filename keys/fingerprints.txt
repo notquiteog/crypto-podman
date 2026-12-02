@@ -12,8 +12,10 @@
 #   threshold <chain> <n>          minimum distinct good signatures required
 #   key <chain> <fingerprint> <url-to-key>
 #
-# To review: every fingerprint below signed the currently pinned release, and
-# was checked with `gpg --verify` against the upstream manifest on 2026-08-20.
+# To review: the pinned releases were checked with `gpg --verify` against the
+# upstream manifests on 2026-12-02.  Every fingerprint below signed the pinned
+# release except three Bitcoin builders (marcofleon, Emzy, hebasto), who signed
+# Bitcoin Core 31.1 but not 32.1.
 
 # Bitcoin Core publishes one manifest signed by many Guix builders.  Requiring
 # four independent signatures is what the README's provenance claim rests on.

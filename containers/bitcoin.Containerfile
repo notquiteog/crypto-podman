@@ -4,8 +4,8 @@
 ARG FETCH_IMAGE
 ARG RUNTIME_IMAGE
 FROM ${FETCH_IMAGE} AS fetch
-ARG BITCOIN_VERSION=31.1
-ARG BITCOIN_SHA256=b80d9c3e04da78fb6f0569685673418cf686fadba9042d926d13fb87ff503f9e
+ARG BITCOIN_VERSION=32.1
+ARG BITCOIN_SHA256=61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /dl

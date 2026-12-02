@@ -96,14 +96,14 @@ readonly MONERO_IMAGE="localhost/crypto-monero:${MONERO_VERSION}"
 # The two registry images this bundle still needs, pinned so a clean checkout
 # installs with no arguments.  These are the docker.io/library/debian:trixie-slim
 # and docker.io/library/rust:1-trixie multi-arch indexes as resolved on
-# 2026-08-20; pinning the index digest keeps the per-architecture resolution.
+# 2026-12-02; pinning the index digest keeps the per-architecture resolution.
 # Both are Debian 13, matching the host this script targets and each other's
 # glibc, which matters because arti is compiled in the Rust image and run in
 # the Debian one.  Override either with the environment variable of the same
 # name -- require_digest still refuses mutable tags.  update.sh --check reports
 # when either has moved.
-readonly DEFAULT_BASE_IMAGE='docker.io/library/debian@sha256:3a39a0592364683e6bab97937b72cad5a8fa6dcbbee90edb3bb48c7f8e94f258'
-readonly DEFAULT_ARTI_RUST_IMAGE='docker.io/library/rust@sha256:b1b3c9c0d921d7fa0a6d1f9ec7e4eab87f8c8ec97644c3d791450f131dec813f'
+readonly DEFAULT_BASE_IMAGE='docker.io/library/debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0'
+readonly DEFAULT_ARTI_RUST_IMAGE='docker.io/library/rust@sha256:a089a104fd16213868771886c1975112d67643045402da01cdce676090f1bd44'
 
 require_root() {
   if [[ ${EUID} -ne 0 ]]; then

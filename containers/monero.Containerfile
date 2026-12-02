@@ -5,8 +5,8 @@
 ARG FETCH_IMAGE
 ARG RUNTIME_IMAGE
 FROM ${FETCH_IMAGE} AS fetch
-ARG MONERO_VERSION=0.18.5.1
-ARG MONERO_SHA256=22a7dda7b0cb699fdd6b7674c3b4a4465b337cc98a54983523b759e1e7cc9958
+ARG MONERO_VERSION=0.18.5.4
+ARG MONERO_SHA256=ba2928962c101b609434bf8c1b43ad59ebe96c5525977284ca599d8bf0f02d10
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates bzip2 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /dl
