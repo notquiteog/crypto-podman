@@ -336,6 +336,9 @@ ensure_monero_wallet() {
     # has had its address shown to anyone, so starting over loses nothing.
     rm -rf -- "$staging"
     install -d -m 0700 "$staging"
+    # One still running has the files of a wallet that is being replaced open,
+    # and would go on serving it.  main starts it again.
+    systemctl stop monero-wallet-rpc.service
     # Keep all CLI output (including the mnemonic) out of the terminal/journal.
     # The temporary CLI runs offline: it only creates the encrypted wallet.
     # The trailing `seed` command re-prompts for the password on stdin even when
@@ -1102,7 +1105,12 @@ main() {
   capture_bitcoin_descriptors
   capture_litecoin_dump
   ensure_monero_wallet
-  systemctl restart monero-wallet-rpc.service
+  # start, not restart: where the wallet RPC was already running, restarting
+  # monero.service above restarted it too (Requires=), on the new image and
+  # config.  A second restart seconds later reaches it while it is still opening
+  # the key file, when it has no signal handler yet; as PID 1 it then ignores
+  # SIGTERM, and podman waits out the four-minute stop timeout and kills it.
+  systemctl start monero-wallet-rpc.service
   remove_superseded_images
   # Last, not with the other installs: Persistent=true and no stamp file means
   # the timer fires its first check the moment it is enabled, and that is worth
